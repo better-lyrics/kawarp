@@ -1,5 +1,5 @@
 import { Kawarp as BaselineKawarp } from "@kawarp/core-baseline";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Kawarp, type KawarpOptions } from "../src/index";
 import {
   colorDistance,
@@ -205,6 +205,56 @@ describe("option ranges", () => {
       current.animationSpeed = value;
       baseline.animationSpeed = value;
       expect(current.animationSpeed).toBe(baseline.animationSpeed);
+    }
+  });
+});
+
+describe("output dimming", () => {
+  it.each([
+    false,
+    true,
+  ])("dims after SDR saturation on highPrecisionInput=%s", (highPrecisionInput) => {
+    const canvas = createCanvas();
+    const instance = new Kawarp(canvas, {
+      highPrecisionInput,
+      saturation: 2,
+      dithering: 0,
+    });
+    instance.loadImageElement(createSolidCanvas([255, 80, 20]));
+    instance.renderFrame(0);
+    const original = readCanvasPixels(canvas);
+    instance.setBrightness(0.5);
+    const dim = readCanvasPixels(canvas);
+    const expected = original.data.map((v, i) =>
+      i % 4 === 3 ? v : Math.round(v / 2),
+    );
+    expect(countDifferentBytes(dim.data, expected, 1)).toBe(0);
+    instance.setBrightness(1);
+    expect(
+      countDifferentBytes(original.data, readCanvasPixels(canvas).data),
+    ).toBe(0);
+    instance.dispose();
+  });
+
+  it("retargets continuously and settles when playback stops", () => {
+    const canvas = createCanvas();
+    const instance = new Kawarp(canvas, { dithering: 0 });
+    instance.loadImageElement(createSolidCanvas([200, 200, 200]));
+    instance.start();
+    const now = vi.spyOn(performance, "now").mockReturnValue(1000);
+    try {
+      instance.setBrightness(0, 150);
+      now.mockReturnValue(1075);
+      instance.renderFrame(0);
+      expect(pixelAt(readCanvasPixels(canvas), 32, 32)[0]).toBeCloseTo(100, 0);
+      instance.setBrightness(1, 150);
+      instance.renderFrame(0);
+      expect(pixelAt(readCanvasPixels(canvas), 32, 32)[0]).toBeCloseTo(100, 0);
+      instance.stop();
+      expect(pixelAt(readCanvasPixels(canvas), 32, 32)[0]).toBeCloseTo(200, 0);
+    } finally {
+      now.mockRestore();
+      instance.dispose();
     }
   });
 });

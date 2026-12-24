@@ -229,6 +229,7 @@ const OUTPUT_SHADER = `
   precision highp float;
   uniform sampler2D u_texture;
   uniform float u_saturation;
+  uniform float u_brightness;
   uniform float u_dithering;
   uniform float u_time;
   uniform float u_scale;
@@ -257,6 +258,11 @@ const OUTPUT_SHADER = `
     highp vec2 pixelPos = floor(v_texCoord * u_resolution);
     highp float noise = hash(vec3(pixelPos, floor(u_time * 60.0)));
     color.rgb += (noise - 0.5) * u_dithering;
+    // Match CSS brightness on the saturated SDR result, without clipping
+    // high-precision output for callers that leave dimming disabled.
+    if (u_brightness < 1.0) {
+      color.rgb = clamp(color.rgb, 0.0, 1.0) * u_brightness;
+    }
 
     gl_FragColor = color;
   }
@@ -367,6 +373,10 @@ export class Kawarp {
   private _blurPasses: number;
   private _animationSpeed: number;
   private _targetAnimationSpeed: number;
+  private brightnessFrom = 1;
+  private brightnessTarget = 1;
+  private brightnessStart = 0;
+  private brightnessDuration = 0;
   private _saturation: number;
   private _tintColor: [number, number, number];
   private _tintIntensity: number;
@@ -457,6 +467,7 @@ export class Kawarp {
     };
     output: {
       texture: WebGLUniformLocation;
+      brightness: WebGLUniformLocation | null;
       saturation: WebGLUniformLocation;
       dithering: WebGLUniformLocation;
       time: WebGLUniformLocation;
@@ -552,6 +563,7 @@ export class Kawarp {
       },
       output: {
         texture: gl.getUniformLocation(this.outputProgram, "u_texture")!,
+        brightness: gl.getUniformLocation(this.outputProgram, "u_brightness"),
         saturation: gl.getUniformLocation(this.outputProgram, "u_saturation")!,
         dithering: gl.getUniformLocation(this.outputProgram, "u_dithering")!,
         time: gl.getUniformLocation(this.outputProgram, "u_time")!,
@@ -617,6 +629,37 @@ export class Kawarp {
         this.reblurCurrentImage();
       }
     }
+  }
+
+  /** Dim the final RGB output by a factor from 0 to 1. The source stays unchanged. */
+  setBrightness(gain: number, durationMs = 0): void {
+    if (this.disposed || !Number.isFinite(gain)) return;
+    const target = Math.min(1, Math.max(0, gain));
+    const duration =
+      this.isPlaying && Number.isFinite(durationMs)
+        ? Math.max(0, durationMs)
+        : 0;
+    if (
+      target === this.brightnessTarget &&
+      (duration || !this.brightnessDuration)
+    )
+      return;
+    const now = performance.now();
+    this.brightnessFrom = this.brightnessAt(now);
+    this.brightnessTarget = target;
+    this.brightnessStart = now;
+    this.brightnessDuration = duration;
+    if (!this.isPlaying) this.render(this.accumulatedTime, now);
+  }
+
+  private brightnessAt(now: number): number {
+    const elapsed = Math.max(0, now - this.brightnessStart);
+    if (elapsed >= this.brightnessDuration) return this.brightnessTarget;
+    const mix =
+      (1 - Math.cos((Math.PI * elapsed) / this.brightnessDuration)) / 2;
+    return (
+      this.brightnessFrom + (this.brightnessTarget - this.brightnessFrom) * mix
+    );
   }
 
   get animationSpeed(): number {
@@ -1502,6 +1545,12 @@ export class Kawarp {
 
   stop(): void {
     this.isPlaying = false;
+    if (this.brightnessDuration) {
+      const transitioning =
+        performance.now() - this.brightnessStart < this.brightnessDuration;
+      this.brightnessDuration = 0;
+      if (transitioning && !this.disposed) this.render(this.accumulatedTime);
+    }
     if (this.animationId !== null) {
       cancelAnimationFrame(this.animationId);
       this.animationId = null;
@@ -1642,6 +1691,7 @@ export class Kawarp {
     gl.viewport(0, 0, width, height);
     gl.bindTexture(gl.TEXTURE_2D, this.warpFBO.texture);
     gl.uniform1i(this.uniforms.output.texture, 0);
+    gl.uniform1f(this.uniforms.output.brightness, this.brightnessAt(timestamp));
     gl.uniform1f(this.uniforms.output.saturation, this._saturation);
     gl.uniform1f(this.uniforms.output.dithering, this._dithering);
     gl.uniform1f(this.uniforms.output.time, time);
